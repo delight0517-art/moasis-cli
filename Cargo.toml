@@ -1,0 +1,12 @@
+[package]
+name = "moasis-cli"
+version = "0.3.0"
+edition = "2021"
+description = "Zero-dependency Rust CLI and MCP server for autonomous app release continuity, browser handoffs, and multi-day resume scheduling"
+license = "MIT"
+repository = "https://github.com/delight0517-art/moasis-cli"
+readme = "README.md"
+
+[[bin]]
+name = "moasis-cli"
+path = "src/main.rs"
