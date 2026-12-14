@@ -701,8 +701,8 @@ fn resolve_store_preflight_script() -> Option<PathBuf> {
                 roots.push(PathBuf::from(trimmed));
             }
         }
+        roots.push(PathBuf::from(&home).join(".deletefix-suite/only-chat"));
         roots.push(PathBuf::from(&home).join(".gemini/antigravity/scratch/my-codex"));
-        roots.push(PathBuf::from(&home).join("Documents/Codex/2026-10-12/starnet-reconciled-01329"));
     }
     for root in roots {
         let candidate = root.join("src/features/release/StorePreflight.js");
@@ -1875,9 +1875,21 @@ mod tests {
 
     #[test]
     fn offline_preflight_fallback_and_status_capability() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
         let status = build_moasis_status("127.0.0.1", 1, &release_hub::release_dir());
         assert!(status.contains("\"offline_capable\":true"), "got: {status}");
-        assert!(resolve_store_preflight_script().is_some(), "StorePreflight.js should resolve");
+
+        let temp = std::env::temp_dir().join(format!("moasis_preflight_test_{}", std::process::id()));
+        let script_dir = temp.join("src/features/release");
+        let _ = fs::remove_dir_all(&temp);
+        fs::create_dir_all(&script_dir).unwrap();
+        let script_path = script_dir.join("StorePreflight.js");
+        fs::write(&script_path, "module.exports = { StorePreflight: class {} };").unwrap();
+
+        std::env::set_var("MOASIS_WORKSPACE_DIR", &temp);
+        assert_eq!(resolve_store_preflight_script(), Some(script_path));
+        std::env::remove_var("MOASIS_WORKSPACE_DIR");
+        let _ = fs::remove_dir_all(&temp);
     }
 
     #[test]
