@@ -9,7 +9,8 @@ A **zero-dependency pure Rust** CLI and [Model Context Protocol (MCP)](https://m
 ## Key Features
 
 - **Release Continuity Hub (`moasis_release_*`)**
-  - `moasis_release_resume`, `moasis_release_checkpoint` (with optimistic CAS `expected_revision`), `moasis_release_list`, `moasis_release_audit`, and `moasis_release_parallel_plan` for isolated multi-platform lanes (`ios`, `android`, `macos`, `steam`, `web`).
+  - `moasis_release_resume` (with `compact=true` mode), `moasis_release_checkpoint` (with optimistic CAS `expected_revision` and `handoff_new_chat=true`), `moasis_release_list`, `moasis_release_audit`, and `moasis_release_parallel_plan` (with `compact=true`, `spawn_chats=true`) for isolated multi-platform lanes (`ios`, `android`, `macos`, `steam`, `web`).
+  - **Lightweight Slice Handoff & Context-Bloat Prevention (`moasis_session_handoff`)**: Immediately packages a bounded compact handoff prompt (`<= 2400` chars) from any release `job_id` or standalone task (`goal`, `completed`, `next_slice`, `files`) and spawns a fresh Antigravity conversation via `ConversationService/CreateConversation` (or gracefully returns `compact_prompt` when `spawn=false` or in Codex/Claude).
   - **Multi-Day Auto-Resume & Loop Guard (`LOOP_GUARD_BLOCKED`)**: When a build is submitted for review (e.g. App Store Connect / Google Play 2–3 day review), `moasis_release_checkpoint` (`status: "submitted"`) or `moasis_release_schedule_resume` predicts an appropriate wait ETA (supporting `delay_days`, `delay_hours`, `delay_minutes`, `delay_seconds`) and schedules a macOS `launchd` wakeup (`com.moasis.release.resume.<job_id>`) that spawns a fresh Antigravity conversation to re-check URLs and `follow_up_items`.
   - **Progress-Based Re-Check & Anti-Loop Protection**: Tracks `last_job_revision` + `last_progress_signature` across repeated checks, applies exponential backoff when no progress is detected, and halts repeated empty loops with `LOOP_GUARD_BLOCKED` after `max_no_progress_attempts` (default `2`) unless new progress is checkpointed or `force: true` is passed.
 - **Low-Token Browser Control & User Login Handoff (`threef_*`, `pw_*`)**
@@ -51,8 +52,9 @@ What `install.sh` does:
 2. Installs `moasis` (and `moasis-cli` symlink) into `~/.local/bin` (configurable via `--prefix <dir>`).
 3. Adds `~/.local/bin` to `PATH` in `~/.zshrc` / `~/.bashrc` if needed (skip with `--skip-path`).
 4. Automatically registers `moasis` in detected AI MCP clients (skip with `--skip-mcp`, or filter with `--clients antigravity,codex,claude`).
-5. Optionally enables daily background auto-update on macOS (`--auto-update` / `--no-auto-update`).
-6. Verifies `moasis --version` and runs an MCP `initialize` + `tools/list` smoke test.
+5. Applies built-in AI session-guard policies (`auto-slice-chain`, `moasis-light-session`) when Antigravity/Codex directories exist (skip with `--skip-policies`).
+6. Optionally enables daily background auto-update on macOS (`--auto-update` / `--no-auto-update`).
+7. Verifies `moasis --version` and runs an MCP `initialize` + `tools/list` smoke test.
 
 ### Build Manually with Cargo
 
@@ -102,6 +104,46 @@ args = ["mcp"]
   }
 }
 ```
+
+---
+
+## Lightweight Session Splitting & Context-Bloat Prevention Guide
+
+Long multi-step releases accumulate massive context (browser snapshots, build logs, 40-item evidence histories), driving up LLM token costs. M-Oasis enforces a **one-slice-per-chat** workflow:
+
+1. **Resume Compactly (`compact=true`)**
+   - Always load jobs with `moasis_release_resume(job_id_or_app="detox-ios", compact=true)`.
+   - Returns only the last 4 completed steps and last 3 truncated evidence items instead of the full history.
+2. **Zero-Screenshot Browser Control**
+   - Use `threef_aria` / `pw_aria` (~150–300 tokens) before `threef_read` / `pw_read`. Avoid PNG screenshots unless strictly needed for visual QA.
+3. **Cut Sessions at Phase Boundaries (`~15` tool calls cap)**
+   - Split releases into small phases (`preflight/build` → `upload` → `metadata/assets` → `submit/review`).
+   - Option A — **Checkpoint + Immediate New Chat**:
+     ```json
+     moasis_release_checkpoint({
+       "job_id": "detox-ios",
+       "step": "metadata-saved",
+       "status": "in_progress",
+       "next_action": "Verify build processing and submit for App Store review",
+       "expected_revision": 2,
+       "handoff_new_chat": true
+     })
+     ```
+   - Option B — **Standalone or Explicit Slice Handoff**:
+     ```json
+     moasis_session_handoff({
+       "job_id": "detox-ios",
+       "next_slice": "Submit build 55 for review",
+       "files": ["pubspec.yaml"],
+       "notes": "Screenshots already uploaded"
+     })
+     ```
+     - In Antigravity, this invokes `ConversationService/CreateConversation` immediately and returns `conversation_id` + `estimated_tokens`.
+     - In Codex / Claude Code (or with `spawn=false`), it returns `spawned: false` with the bounded `compact_prompt` (`<= 2400` chars) ready to start a clean session.
+4. **Split Multi-Platform Releases Across Chats**
+   - Call `moasis_release_parallel_plan(targets="detox:ios,detox:android", compact=true, spawn_chats=true)` so each platform runs in its own isolated chat and browser `session`.
+5. **Apply Built-In Agent Policies**
+   - Run `moasis policies list` / `moasis policies install` (or `moasis policies ui`) to manage `auto-slice-chain` and `moasis-light-session` across Antigravity (`~/.gemini/config/skills/`) and Codex (`~/.codex/AGENTS.md`).
 
 ---
 
@@ -173,8 +215,10 @@ To delete all saved release jobs, journal entries, Q&A, assets, and scheduled re
 moasis --version
 moasis mcp
 moasis update [--check | --force | --from-source | --auto on|off|status]
-moasis release-job <list | resume <job_or_app> | checkpoint <job_id> ...>
-moasis release <schedules | schedule-resume --job-id <id> ... | fire-resume --job-id <id>>
+moasis policies [list | install | enable <id> | disable <id> | ui]
+moasis release-job <list | resume <job_or_app> [--compact] | checkpoint <job_id> ...>
+moasis handoff-chat [--job-id <id>] [--goal <text>] [--next-slice <text>] [--dry-run]
+moasis release <schedules | schedule-resume --job-id <id> ... | fire-resume --job-id <id> | handoff-chat ...>
 moasis steam <list | init <slug> ... | preflight <id> | vdf <id> | upload <id> | partner <id>>
 moasis browser <status | policy | aria | read | open <url> | act "<action>">
 moasis approvals [list]
@@ -194,6 +238,7 @@ moasis reject <prompt_id> [--reason <msg>]
 | `MOASIS_JOURNAL_DIR` | Per-project memory journal directory | `~/.local/share/moasis/journal` |
 | `MOASIS_PROJECTS_CONFIG` | Optional project registry JSON path | `~/.moasis/projects.json` (fallback `~/.deletefix/projects.json`) |
 | `MOASIS_UPDATE_REPO` | GitHub `owner/repo` for self-updates | `delight0517-art/moasis-cli` |
+| `MOASIS_HANDOFF_MODEL` | Default model for `moasis_session_handoff` / `handoff_new_chat` | `ANTIGRAVITY_MODEL` or `flash` |
 | `MOASIS_PLAY_CONSOLE_DEVELOPER_ID` | Optional Play Console developer ID filter for URL slot normalization | Any `developers/<id>` URL |
 | `MOASIS_PLAY_CONSOLE_USER_INDEX` | Google account index (`/u/<N>/`) for Play Console URLs | `0` |
 | `THREEF_BUNDLE_ID` | macOS bundle ID for 3F Browser deep-link wakeups | `com.rogan.threef.browser` |

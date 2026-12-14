@@ -481,11 +481,12 @@ fn tool_definitions_json() -> &'static str {
         r#"{"name":"moasis_work_lock","description":"Claim, renew, release, or inspect exclusive multi-agent work leases (e.g. scope='detox-android' or 'threef-browser') so two agents never do duplicate work on the same app/browser.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["claim","release","status"]},"scope":{"type":"string"},"owner":{"type":"string"},"ttl_secs":{"type":"integer","minimum":10,"maximum":86400},"force":{"type":"boolean"},"note":{"type":"string"}},"required":["action"],"additionalProperties":false}},"#,
         r#"{"name":"moasis_release_audit","description":"Read-only local app release readiness audit (version, git dirty state, ExportOptions, icons, screenshots, iOS Guideline 2.3 copy scan, and keychain signing certs) for any registered app slug or project path.","inputSchema":{"type":"object","properties":{"app_or_path":{"type":"string"},"platform":{"type":"string","enum":["ios","macos","android","windows","steam","web"]}},"required":["app_or_path"],"additionalProperties":false}},"#,
         r#"{"name":"moasis_release_list","description":"List stateful M-Oasis release jobs so any agent can see pending or blocked app releases.","inputSchema":{"type":"object","properties":{"app":{"type":"string"},"status":{"type":"string","enum":["queued","in_progress","waiting_user","blocked","submitted","released"]}},"additionalProperties":false}},"#,
-        r#"{"name":"moasis_release_resume","description":"Load an existing non-released M-Oasis release job at its exact checkpoint (or create one if none exists, archiving any prior released job) so an external agent can continue where the previous session left off.","inputSchema":{"type":"object","properties":{"job_id_or_app":{"type":"string"},"owner":{"type":"string"},"platform":{"type":"string","enum":["ios","macos","android","windows","steam","web","all"]}},"required":["job_id_or_app"],"additionalProperties":false}},"#,
-        r#"{"name":"moasis_release_checkpoint","description":"Save step progress, status, next_action, blocker, and browser_url back into M-Oasis with optimistic expected_revision CAS. When status='submitted' (unless auto_schedule_resume=false) or auto_schedule_resume=true, M-Oasis autonomously predicts an appropriate wait ETA (including multi-day waits like 2-3 days) and schedules a new-chat resume via launchd.","inputSchema":{"type":"object","properties":{"job_id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["queued","in_progress","waiting_user","blocked","submitted","released"]},"next_action":{"type":"string"},"blocker":{"type":"string"},"evidence":{"type":"string"},"version":{"type":"string"},"browser_url":{"type":"string"},"owner":{"type":"string"},"expected_revision":{"type":"integer","minimum":0},"auto_schedule_resume":{"type":"boolean"},"delay_minutes":{"type":"integer","minimum":1},"delay_hours":{"type":"integer","minimum":1},"delay_days":{"type":"integer","minimum":1},"reason":{"type":"string"},"check_urls":{"type":"array","items":{"type":"string"}},"follow_up_items":{"type":"array","items":{"type":"string"}}},"required":["job_id"],"additionalProperties":false}},"#,
+        r#"{"name":"moasis_release_resume","description":"Load an existing non-released M-Oasis release job at its exact checkpoint (or create one if none exists, archiving any prior released job) so an external agent can continue where the previous session left off. Pass compact=true to return only recent steps/evidence and minimize context tokens.","inputSchema":{"type":"object","properties":{"job_id_or_app":{"type":"string"},"owner":{"type":"string"},"platform":{"type":"string","enum":["ios","macos","android","windows","steam","web","all"]},"compact":{"type":"boolean"}},"required":["job_id_or_app"],"additionalProperties":false}},"#,
+        r#"{"name":"moasis_release_checkpoint","description":"Save step progress, status, next_action, blocker, and browser_url back into M-Oasis with optimistic expected_revision CAS. When status='submitted' (unless auto_schedule_resume=false) or auto_schedule_resume=true, M-Oasis autonomously predicts an appropriate wait ETA and schedules a new-chat resume via launchd. Pass handoff_new_chat=true to immediately generate a compact handoff and spawn a fresh slice chat via ConversationService/CreateConversation.","inputSchema":{"type":"object","properties":{"job_id":{"type":"string"},"step":{"type":"string"},"status":{"type":"string","enum":["queued","in_progress","waiting_user","blocked","submitted","released"]},"next_action":{"type":"string"},"blocker":{"type":"string"},"evidence":{"type":"string"},"version":{"type":"string"},"browser_url":{"type":"string"},"owner":{"type":"string"},"expected_revision":{"type":"integer","minimum":0},"auto_schedule_resume":{"type":"boolean"},"delay_minutes":{"type":"integer","minimum":1},"delay_hours":{"type":"integer","minimum":1},"delay_days":{"type":"integer","minimum":1},"reason":{"type":"string"},"check_urls":{"type":"array","items":{"type":"string"}},"follow_up_items":{"type":"array","items":{"type":"string"}},"handoff_new_chat":{"type":"boolean"},"handoff_model":{"type":"string"},"handoff_notes":{"type":"string"},"handoff_spawn":{"type":"boolean"}},"required":["job_id"],"additionalProperties":false}},"#,
         r#"{"name":"moasis_release_schedule_resume","description":"Autonomously predict an appropriate review/reply wait time (including multi-day waits like 2-3 days, or explicit delay_days/delay_hours/delay_minutes/delay_seconds) for a release job and schedule a macOS launchd wakeup that opens a fresh Antigravity chat to re-check URLs/follow_up_items and continue when progress is made (with an anti-meaningless-loop guard). Pass cancel=true to cancel an existing schedule.","inputSchema":{"type":"object","properties":{"job_id":{"type":"string"},"delay_seconds":{"type":"integer","minimum":10},"delay_minutes":{"type":"integer","minimum":1},"delay_hours":{"type":"integer","minimum":1},"delay_days":{"type":"integer","minimum":1},"reason":{"type":"string"},"check_urls":{"type":"array","items":{"type":"string"}},"follow_up_items":{"type":"array","items":{"type":"string"}},"max_no_progress_attempts":{"type":"integer","minimum":1},"force":{"type":"boolean"},"new_chat_prompt":{"type":"string"},"model":{"type":"string"},"cancel":{"type":"boolean"}},"required":["job_id"],"additionalProperties":false}},"#,
         r#"{"name":"moasis_release_schedules_list","description":"List all scheduled, triggered, or pending M-Oasis new-chat release resume timers with remaining seconds and prediction rationale.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},"#,
-        r#"{"name":"moasis_release_parallel_plan","description":"Initialize or resume multiple release lanes concurrently (either app + platforms='ios,android' or targets='app1:ios,app2:android'), assigning isolated job IDs, expected_revisions, asset counts, and isolated browser session names.","inputSchema":{"type":"object","properties":{"app":{"type":"string"},"platforms":{"type":"string"},"targets":{"type":"string"},"owner":{"type":"string"}},"additionalProperties":false}},"#,
+        r#"{"name":"moasis_release_parallel_plan","description":"Initialize or resume multiple release lanes concurrently (either app + platforms='ios,android' or targets='app1:ios,app2:android'), assigning isolated job IDs, expected_revisions, asset counts, and isolated browser session names. Pass compact=true to minimize payload and spawn_chats=true to start one fresh chat per lane.","inputSchema":{"type":"object","properties":{"app":{"type":"string"},"platforms":{"type":"string"},"targets":{"type":"string"},"owner":{"type":"string"},"compact":{"type":"boolean"},"spawn_chats":{"type":"boolean"}},"additionalProperties":false}},"#,
+        r#"{"name":"moasis_session_handoff","description":"Split a long or phase-changing session into a fresh lightweight chat to save tokens. Builds a bounded compact handoff prompt (from job_id or standalone goal/completed/next_slice) and immediately spawns a new Antigravity conversation via ConversationService/CreateConversation (or returns the ready-to-paste compact_prompt if spawn=false or offline).","inputSchema":{"type":"object","properties":{"job_id":{"type":"string"},"title":{"type":"string"},"goal":{"type":"string"},"completed":{"type":"string"},"next_slice":{"type":"string"},"check_urls":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}},"notes":{"type":"string"},"model":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"spawn":{"type":"boolean"},"notify":{"type":"boolean"}},"additionalProperties":false}},"#,
         r#"{"name":"moasis_approvals_list","description":"List pending and recorded M-Oasis approval requests.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},"#,
         r#"{"name":"moasis_approval_approve_once","description":"Approve one exact existing pending M-Oasis approval request for one operation only. Unknown or already-decided prompt IDs are rejected; this tool cannot grant session or always approval.","inputSchema":{"type":"object","properties":{"prompt_id":{"type":"string"}},"required":["prompt_id"],"additionalProperties":false}},"#,
         r#"{"name":"moasis_approval_request","description":"Record a release approval gate request into the M-Oasis / BigBrother Approval Inbox before high-risk release actions (e.g. App Store submit or Steam SetLive).","inputSchema":{"type":"object","properties":{"prompt_id":{"type":"string"},"tool":{"type":"string"},"target":{"type":"string"},"args_summary":{"type":"string"},"agent_id":{"type":"string"},"scope":{"type":"string","enum":["read","write","release"]}},"required":["prompt_id","tool","target"],"additionalProperties":false}},"#,
@@ -804,6 +805,7 @@ fn call_tool(name: &str, args_json: &str, api_host: &str, api_port: u16) -> Resu
                 .ok_or_else(|| "moasis_release_resume requires 'job_id_or_app'".to_string())?;
             let owner = extract_json_string_field(args_json, "owner");
             let platform = extract_json_string_field(args_json, "platform");
+            let compact = extract_json_bool_field(args_json, "compact").unwrap_or(false);
             let caller = owner.as_deref().unwrap_or("");
             release_hub::check_work_lock_conflict(&rdir, &target, caller)?;
             if let Some(ref plat) = platform {
@@ -818,10 +820,15 @@ fn call_tool(name: &str, args_json: &str, api_host: &str, api_port: u16) -> Resu
                 owner.as_deref(),
                 platform.as_deref(),
             )?;
+            let job_json = if compact {
+                release_hub::job_to_compact_json(&job)
+            } else {
+                release_hub::job_to_json(&job)
+            };
             Ok(format!(
                 "{{\"created\":{},\"job\":{}}}",
                 if created { "true" } else { "false" },
-                release_hub::job_to_json(&job)
+                job_json
             ))
         }
         "moasis_release_checkpoint" => {
@@ -829,6 +836,10 @@ fn call_tool(name: &str, args_json: &str, api_host: &str, api_port: u16) -> Resu
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| "moasis_release_checkpoint requires 'job_id'".to_string())?;
             let auto_schedule_resume = extract_json_bool_field(args_json, "auto_schedule_resume");
+            let handoff_new_chat = extract_json_bool_field(args_json, "handoff_new_chat").unwrap_or(false);
+            let handoff_model = extract_json_string_field(args_json, "handoff_model");
+            let handoff_notes = extract_json_string_field(args_json, "handoff_notes");
+            let handoff_spawn = extract_json_bool_field(args_json, "handoff_spawn").unwrap_or(true);
             let delay_seconds = extract_json_u64_field(args_json, "delay_minutes")
                 .map(|m| m.saturating_mul(60))
                 .or_else(|| {
@@ -915,25 +926,50 @@ fn call_tool(name: &str, args_json: &str, api_host: &str, api_port: u16) -> Resu
                 Some(flag) => flag && updated.status != "released",
                 None => updated.status == "submitted",
             };
-            if should_auto_schedule {
+            let scheduled_json = if should_auto_schedule {
                 let sched = release_hub::schedule_resume(
                     &rdir,
                     release_hub::ScheduleResumeInput {
                         job_id: updated.job_id.clone(),
                         delay_seconds,
                         reason: schedule_reason,
-                        check_urls,
+                        check_urls: check_urls.clone(),
                         follow_up_items,
                         ..Default::default()
                     },
                 )?;
-                let refreshed = release_hub::load_job(&rdir, &updated.job_id)?
-                    .unwrap_or(updated);
-                return Ok(format!(
-                    "{{\"job\":{},\"scheduled_resume\":{}}}",
-                    release_hub::job_to_json(&refreshed),
-                    release_hub::schedule_to_json(&sched)
-                ));
+                Some(release_hub::schedule_to_json(&sched))
+            } else {
+                None
+            };
+            let handoff_json = if handoff_new_chat && updated.status != "released" {
+                let handoff = release_hub::handoff_session_chat(
+                    &rdir,
+                    release_hub::CompactHandoffInput {
+                        job_id: Some(updated.job_id.clone()),
+                        check_urls,
+                        notes: handoff_notes,
+                        model: handoff_model,
+                        spawn: handoff_spawn,
+                        notify: false,
+                        ..Default::default()
+                    },
+                )?;
+                Some(release_hub::session_handoff_to_json(&handoff))
+            } else {
+                None
+            };
+            if scheduled_json.is_some() || handoff_json.is_some() {
+                let refreshed = release_hub::load_job(&rdir, &updated.job_id)?.unwrap_or(updated);
+                let mut out = format!("{{\"job\":{}", release_hub::job_to_json(&refreshed));
+                if let Some(s) = scheduled_json {
+                    out.push_str(&format!(",\"scheduled_resume\":{s}"));
+                }
+                if let Some(h) = handoff_json {
+                    out.push_str(&format!(",\"handoff_chat\":{h}"));
+                }
+                out.push('}');
+                return Ok(out);
             }
             Ok(release_hub::job_to_json(&updated))
         }
@@ -981,6 +1017,8 @@ fn call_tool(name: &str, args_json: &str, api_host: &str, api_port: u16) -> Resu
             let app = extract_json_string_field(args_json, "app");
             let platforms = extract_json_string_field(args_json, "platforms")
                 .unwrap_or_else(|| "ios,android".to_string());
+            let compact = extract_json_bool_field(args_json, "compact").unwrap_or(false);
+            let spawn_chats = extract_json_bool_field(args_json, "spawn_chats").unwrap_or(false);
 
             let mut pairs: Vec<(String, String)> = Vec::new();
             if let Some(t_str) = targets_raw.filter(|s| !s.trim().is_empty()) {
@@ -1010,7 +1048,45 @@ fn call_tool(name: &str, args_json: &str, api_host: &str, api_port: u16) -> Resu
                 );
             }
 
-            release_hub::parallel_plan(&rdir, &pairs, owner.as_deref())
+            release_hub::parallel_plan_with_options(
+                &rdir,
+                &pairs,
+                owner.as_deref(),
+                compact,
+                spawn_chats,
+            )
+        }
+        "moasis_session_handoff" => {
+            let job_id = extract_json_string_field(args_json, "job_id")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let goal = extract_json_string_field(args_json, "goal")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let next_slice = extract_json_string_field(args_json, "next_slice")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if job_id.is_none() && goal.is_none() && next_slice.is_none() {
+                return Err("moasis_session_handoff requires at least one of 'job_id', 'next_slice', or 'goal'".to_string());
+            }
+            let res = release_hub::handoff_session_chat(
+                &rdir,
+                release_hub::CompactHandoffInput {
+                    job_id,
+                    title: extract_json_string_field(args_json, "title"),
+                    goal,
+                    completed: extract_json_string_field(args_json, "completed"),
+                    next_slice,
+                    check_urls: crate::extract_json_string_array(args_json, "check_urls"),
+                    files: crate::extract_json_string_array(args_json, "files"),
+                    notes: extract_json_string_field(args_json, "notes"),
+                    model: extract_json_string_field(args_json, "model"),
+                    tags: crate::extract_json_string_array(args_json, "tags"),
+                    spawn: extract_json_bool_field(args_json, "spawn").unwrap_or(true),
+                    notify: extract_json_bool_field(args_json, "notify").unwrap_or(false),
+                },
+            )?;
+            Ok(release_hub::session_handoff_to_json(&res))
         }
         "moasis_approvals_list" => {
             let list = approvals::list_approvals()?;
@@ -1610,6 +1686,7 @@ mod tests {
             "moasis_release_schedule_resume",
             "moasis_release_schedules_list",
             "moasis_release_parallel_plan",
+            "moasis_session_handoff",
             "moasis_approvals_list",
             "moasis_approval_approve_once",
             "moasis_approval_request",
@@ -1953,6 +2030,65 @@ mod tests {
         std::env::remove_var("THREEF_DISABLE_VDM");
         std::env::remove_var("MOASIS_DISABLE_AUTO_RESUME_CHAT");
         std::env::remove_var("THREEF_CONTROL_FILE");
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn compact_resume_checkpoint_handoff_and_session_handoff_mcp_work() {
+        let _guard = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let temp = std::env::temp_dir().join(format!(
+            "moasis_mcp_slice_handoff_test_{}_{}",
+            std::process::id(),
+            release_hub::now_unix_secs()
+        ));
+        let jobs_dir = temp.join("release-jobs");
+        let _ = fs::remove_dir_all(&temp);
+        fs::create_dir_all(&jobs_dir).unwrap();
+        std::env::set_var("MOASIS_RELEASE_DIR", &jobs_dir);
+
+        // 1. Compact resume
+        let resume_resp = handle_rpc_line(
+            r#"{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"moasis_release_resume","arguments":{"job_id_or_app":"detox","platform":"ios","compact":true}}}"#,
+            "127.0.0.1",
+            8899,
+        )
+        .unwrap();
+        assert!(!resume_resp.contains("\"isError\":true"), "got: {resume_resp}");
+        assert!(resume_resp.contains("\\\"compact\\\":true"), "got: {resume_resp}");
+
+        // 2. Checkpoint with handoff_new_chat=true & handoff_spawn=false returns compact handoff_chat
+        let ckpt_resp = handle_rpc_line(
+            r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"moasis_release_checkpoint","arguments":{"job_id":"detox-ios","step":"asc-metadata","status":"in_progress","next_action":"Submit iOS build for review","evidence":"Metadata & screenshots saved","expected_revision":1,"handoff_new_chat":true,"handoff_spawn":false}}}"#,
+            "127.0.0.1",
+            8899,
+        )
+        .unwrap();
+        assert!(!ckpt_resp.contains("\"isError\":true"), "got: {ckpt_resp}");
+        assert!(ckpt_resp.contains("handoff_chat"), "got: {ckpt_resp}");
+        assert!(ckpt_resp.contains("compact_prompt"), "got: {ckpt_resp}");
+
+        // 3. Standalone moasis_session_handoff with spawn=false
+        let standalone = handle_rpc_line(
+            r#"{"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"moasis_session_handoff","arguments":{"goal":"Refactor browser handoff","completed":"Added unit tests","next_slice":"Update docs and verify install","files":["src/mcp.rs","README.md"],"spawn":false}}}"#,
+            "127.0.0.1",
+            8899,
+        )
+        .unwrap();
+        assert!(!standalone.contains("\"isError\":true"), "got: {standalone}");
+        assert!(standalone.contains("Refactor browser handoff"), "got: {standalone}");
+        assert!(standalone.contains("src/mcp.rs"), "got: {standalone}");
+
+        // 4. Compact parallel plan
+        let par_resp = handle_rpc_line(
+            r#"{"jsonrpc":"2.0","id":63,"method":"tools/call","params":{"name":"moasis_release_parallel_plan","arguments":{"targets":"detox:ios,detox:android","compact":true}}}"#,
+            "127.0.0.1",
+            8899,
+        )
+        .unwrap();
+        assert!(!par_resp.contains("\"isError\":true"), "got: {par_resp}");
+        assert!(par_resp.contains("\\\"compact\\\":true"), "got: {par_resp}");
+
+        std::env::remove_var("MOASIS_RELEASE_DIR");
         let _ = fs::remove_dir_all(&temp);
     }
 }

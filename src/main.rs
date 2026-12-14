@@ -108,6 +108,21 @@ enum Command {
         target: String,
         owner: Option<String>,
         platform: Option<String>,
+        compact: bool,
+    },
+    SessionHandoff {
+        job_id: Option<String>,
+        title: Option<String>,
+        goal: Option<String>,
+        completed: Option<String>,
+        next_slice: Option<String>,
+        check_urls: Vec<String>,
+        files: Vec<String>,
+        notes: Option<String>,
+        model: Option<String>,
+        tags: Vec<String>,
+        spawn: bool,
+        notify: bool,
     },
     ReleaseFireResume {
         job_id: String,
@@ -804,6 +819,7 @@ fn parse_cli_args(args: &[String]) -> Result<Command, String> {
         "morph" => Ok(Command::Morph),
         "projects" => Ok(Command::Projects),
         "handoff" | "sync" | "manifest" => Ok(Command::Handoff),
+        "handoff-chat" => parse_session_handoff_args(&args[1..]),
         "approvals" | "inbox" => {
             let action = args.get(1).map(|s| s.as_str()).unwrap_or("list").to_string();
             Ok(Command::Approvals { action })
@@ -916,6 +932,9 @@ fn parse_cli_args(args: &[String]) -> Result<Command, String> {
                     }
                     "schedules" => {
                         return Ok(Command::ReleaseSchedulesList);
+                    }
+                    "handoff-chat" => {
+                        return parse_session_handoff_args(&args[2..]);
                     }
                     "schedule-resume" => {
                         let mut job_id = String::new();
@@ -1199,6 +1218,7 @@ fn parse_cli_args(args: &[String]) -> Result<Command, String> {
                     let mut target: Option<String> = None;
                     let mut owner = None;
                     let mut platform = None;
+                    let mut compact = false;
                     let mut i = 2;
                     while i < args.len() {
                         match args[i].as_str() {
@@ -1214,6 +1234,7 @@ fn parse_cli_args(args: &[String]) -> Result<Command, String> {
                                 i += 1;
                                 target = Some(args.get(i).ok_or("--app/--job requires a value")?.clone());
                             }
+                            "--compact" => compact = true,
                             val if !val.starts_with("--") && target.is_none() => {
                                 target = Some(val.to_string());
                             }
@@ -1221,11 +1242,12 @@ fn parse_cli_args(args: &[String]) -> Result<Command, String> {
                         }
                         i += 1;
                     }
-                    let target = target.ok_or("Usage: moasis-cli release-job resume <job_id_or_app> [--owner <id>] [--platform <ios|macos|web|all>]")?;
+                    let target = target.ok_or("Usage: moasis-cli release-job resume <job_id_or_app> [--owner <id>] [--platform <ios|macos|web|all>] [--compact]")?;
                     Ok(Command::ReleaseJobResume {
                         target,
                         owner,
                         platform,
+                        compact,
                     })
                 }
                 "checkpoint" => {
@@ -1566,6 +1588,93 @@ fn parse_cli_args(args: &[String]) -> Result<Command, String> {
     }
 }
 
+fn parse_session_handoff_args(args: &[String]) -> Result<Command, String> {
+    let mut job_id: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut goal: Option<String> = None;
+    let mut completed: Option<String> = None;
+    let mut next_slice: Option<String> = None;
+    let mut check_urls: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut notes: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
+    let mut spawn = true;
+    let mut notify = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--job" | "--job-id" => {
+                i += 1;
+                job_id = Some(args.get(i).ok_or("--job-id requires a value")?.clone());
+            }
+            "--title" => {
+                i += 1;
+                title = Some(args.get(i).ok_or("--title requires a value")?.clone());
+            }
+            "--goal" => {
+                i += 1;
+                goal = Some(args.get(i).ok_or("--goal requires a value")?.clone());
+            }
+            "--completed" => {
+                i += 1;
+                completed = Some(args.get(i).ok_or("--completed requires a value")?.clone());
+            }
+            "--next" | "--next-slice" => {
+                i += 1;
+                next_slice = Some(args.get(i).ok_or("--next-slice requires a value")?.clone());
+            }
+            "--url" => {
+                i += 1;
+                check_urls.push(args.get(i).ok_or("--url requires a value")?.clone());
+            }
+            "--file" => {
+                i += 1;
+                files.push(args.get(i).ok_or("--file requires a value")?.clone());
+            }
+            "--notes" => {
+                i += 1;
+                notes = Some(args.get(i).ok_or("--notes requires a value")?.clone());
+            }
+            "--model" => {
+                i += 1;
+                model = Some(args.get(i).ok_or("--model requires a value")?.clone());
+            }
+            "--tag" => {
+                i += 1;
+                tags.push(args.get(i).ok_or("--tag requires a value")?.clone());
+            }
+            "--dry-run" | "--no-spawn" => spawn = false,
+            "--notify" => notify = true,
+            val if !val.starts_with("--") && job_id.is_none() => {
+                job_id = Some(val.to_string());
+            }
+            other => return Err(format!("Unknown argument for handoff-chat: {other}")),
+        }
+        i += 1;
+    }
+
+    if job_id.is_none() && goal.is_none() && next_slice.is_none() {
+        return Err("Usage: moasis-cli handoff-chat [--job-id <id>] [--goal <text>] [--next-slice <text>] [--completed <text>] [--url <u>] [--file <f>] [--notes <n>] [--model <m>] [--dry-run] [--notify]".to_string());
+    }
+
+    Ok(Command::SessionHandoff {
+        job_id,
+        title,
+        goal,
+        completed,
+        next_slice,
+        check_urls,
+        files,
+        notes,
+        model,
+        tags,
+        spawn,
+        notify,
+    })
+}
+
 fn print_help() {
     println!(
         "moasis-cli — M-Oasis Pure Rust CLI & MCP Server\n\n\
@@ -1576,12 +1685,14 @@ fn print_help() {
          USAGE:\n\
            moasis-cli --version\n\
            moasis-cli update [--check | --force | --from-source | --auto on|off|status]\n\
+           moasis-cli policies [list|install|apply|enable <id>|disable <id>|ui]\n\
            moasis-cli orbit\n\
            moasis-cli status\n\
            moasis-cli doctor\n\
            moasis-cli mcp\n\
            moasis-cli browser <status|policy|aria|read|open <url>|history <back|forward|reload>|act \"<action>\"|click <ref>|fill <ref> <text>|press <key>|scroll <dir> [px]>\n\
-           moasis-cli release-job <list|resume <job_or_app>|checkpoint <job_id> ...>\n\
+           moasis-cli release-job <list|resume <job_or_app> [--compact]|checkpoint <job_id> ...>\n\
+           moasis-cli handoff-chat [--job-id <id>] [--goal <text>] [--next-slice <text>] [--dry-run]\n\
            moasis-cli steam <list|init <slug> ...|preflight <id>|vdf <id>|upload <id>|partner <id>>\n\
            moasis-cli preflight [<app>] [--no-fix]\n\
            moasis-cli release [<app>] [--no-fix] [--watch] [--open]\n\
@@ -2132,6 +2243,7 @@ fn run() -> Result<(), String> {
             target,
             owner,
             platform,
+            compact,
         } => {
             let dir = release_hub::release_dir();
             let (job, created) = release_hub::resume_job(
@@ -2140,11 +2252,51 @@ fn run() -> Result<(), String> {
                 owner.as_deref(),
                 platform.as_deref(),
             )?;
+            let job_json = if compact {
+                release_hub::job_to_compact_json(&job)
+            } else {
+                release_hub::job_to_json(&job)
+            };
             println!(
                 "{{\"created\":{},\"job\":{}}}",
                 if created { "true" } else { "false" },
-                release_hub::job_to_json(&job)
+                job_json
             );
+            Ok(())
+        }
+        Command::SessionHandoff {
+            job_id,
+            title,
+            goal,
+            completed,
+            next_slice,
+            check_urls,
+            files,
+            notes,
+            model,
+            tags,
+            spawn,
+            notify,
+        } => {
+            let dir = release_hub::release_dir();
+            let res = release_hub::handoff_session_chat(
+                &dir,
+                release_hub::CompactHandoffInput {
+                    job_id,
+                    title,
+                    goal,
+                    completed,
+                    next_slice,
+                    check_urls,
+                    files,
+                    notes,
+                    model,
+                    tags,
+                    spawn,
+                    notify,
+                },
+            )?;
+            println!("{}", release_hub::session_handoff_to_json(&res));
             Ok(())
         }
         Command::ReleaseJobCheckpoint {
@@ -2807,6 +2959,40 @@ mod tests {
             }
         );
         assert_eq!(parse_cli_args(&to_vec(&["steam", "list"])).unwrap(), Command::SteamList);
+        assert_eq!(
+            parse_cli_args(&to_vec(&["release-job", "resume", "detox-ios", "--compact"])).unwrap(),
+            Command::ReleaseJobResume {
+                target: "detox-ios".to_string(),
+                owner: None,
+                platform: None,
+                compact: true,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&to_vec(&[
+                "handoff-chat",
+                "--job-id",
+                "detox-ios",
+                "--next-slice",
+                "Submit ASC",
+                "--dry-run"
+            ]))
+            .unwrap(),
+            Command::SessionHandoff {
+                job_id: Some("detox-ios".to_string()),
+                title: None,
+                goal: None,
+                completed: None,
+                next_slice: Some("Submit ASC".to_string()),
+                check_urls: Vec::new(),
+                files: Vec::new(),
+                notes: None,
+                model: None,
+                tags: Vec::new(),
+                spawn: false,
+                notify: false,
+            }
+        );
         assert_eq!(
             parse_cli_args(&to_vec(&[
                 "steam",

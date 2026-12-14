@@ -184,6 +184,21 @@ fn acquire_job_lock(dir: &Path, key: &str) -> Result<FileLockGuard, String> {
     Err(format!("Timeout waiting for release job lock {}", lock_path.display()))
 }
 
+fn truncate_utf8(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
 fn string_array_to_json(items: &[String]) -> String {
     let mut out = String::from("[");
     for (idx, item) in items.iter().enumerate() {
@@ -194,6 +209,38 @@ fn string_array_to_json(items: &[String]) -> String {
     }
     out.push(']');
     out
+}
+
+/// Serialize a `ReleaseJob` in compact form (only recent steps/evidence) to save LLM context tokens.
+pub fn job_to_compact_json(job: &ReleaseJob) -> String {
+    let recent_steps_start = job.completed_steps.len().saturating_sub(4);
+    let recent_steps: Vec<String> = job.completed_steps[recent_steps_start..].to_vec();
+    let recent_ev_start = job.evidence.len().saturating_sub(3);
+    let recent_ev: Vec<String> = job.evidence[recent_ev_start..]
+        .iter()
+        .map(|item| truncate_utf8(item, 200))
+        .collect();
+    format!(
+        "{{\"job_id\":{},\"app\":{},\"platform\":{},\"version\":{},\"status\":{},\"current_step\":{},\"completed_steps_count\":{},\"recent_completed_steps\":{},\"next_action\":{},\"blocker\":{},\"owner\":{},\"evidence_count\":{},\"recent_evidence\":{},\"browser_url\":{},\"updated_at\":{},\"revision\":{},\"resume_at\":{},\"resume_reason\":{},\"compact\":true}}",
+        json_escape(&job.job_id),
+        json_escape(&job.app),
+        json_escape(&job.platform),
+        json_escape(&job.version),
+        json_escape(&job.status),
+        json_escape(&job.current_step),
+        job.completed_steps.len(),
+        string_array_to_json(&recent_steps),
+        json_escape(&truncate_utf8(&job.next_action, 280)),
+        json_escape(&truncate_utf8(&job.blocker, 240)),
+        json_escape(&job.owner),
+        job.evidence.len(),
+        string_array_to_json(&recent_ev),
+        json_escape(&job.browser_url),
+        job.updated_at,
+        job.revision,
+        job.resume_at,
+        json_escape(&truncate_utf8(&job.resume_reason, 200))
+    )
 }
 
 pub fn job_to_json(job: &ReleaseJob) -> String {
@@ -700,11 +747,14 @@ pub fn qa_list_to_json(app: &str, items: &[ReleaseQaEntry]) -> String {
 }
 
 /// Atomically initialize or resume multiple `(app, platform)` release lanes in parallel,
-/// assigning each lane its own isolated job revision and browser `session` identifier.
-pub fn parallel_plan(
+/// assigning each lane its own isolated job revision and browser `session` identifier,
+/// with optional compact job views and per-lane fresh chat spawning.
+pub fn parallel_plan_with_options(
     dir: &Path,
     targets: &[(String, String)],
     owner: Option<&str>,
+    compact: bool,
+    spawn_chats: bool,
 ) -> Result<String, String> {
     if targets.is_empty() {
         return Err("At least one (app, platform) target is required".to_string());
@@ -725,13 +775,34 @@ pub fn parallel_plan(
                     )
                     .map(|v| v.len())
                     .unwrap_or(0);
+                    let job_json = if compact {
+                        job_to_compact_json(&job)
+                    } else {
+                        job_to_json(&job)
+                    };
+                    let handoff_field = if spawn_chats {
+                        let handoff = handoff_session_chat(
+                            dir,
+                            CompactHandoffInput {
+                                job_id: Some(job.job_id.clone()),
+                                next_slice: Some(job.next_action.clone()),
+                                spawn: true,
+                                notify: false,
+                                ..Default::default()
+                            },
+                        )?;
+                        format!(",\"handoff_chat\":{}", session_handoff_to_json(&handoff))
+                    } else {
+                        String::new()
+                    };
                     Ok(format!(
-                        "{{\"job\":{},\"created\":{},\"browser_session\":{},\"qa_count\":{},\"approved_assets\":{}}}",
-                        job_to_json(&job),
+                        "{{\"job\":{},\"created\":{},\"browser_session\":{},\"qa_count\":{},\"approved_assets\":{}{}}}",
+                        job_json,
                         if created { "true" } else { "false" },
                         json_escape(&job.job_id),
                         qa_count,
-                        approved_assets
+                        approved_assets,
+                        handoff_field
                     ))
                 })
             })
@@ -758,10 +829,11 @@ pub fn parallel_plan(
     }
 
     Ok(format!(
-        "{{\"ok\":{},\"lane_count\":{},\"error_count\":{},\"parallel_mode\":\"session-isolated\",\"lanes\":[{}]}}",
+        "{{\"ok\":{},\"lane_count\":{},\"error_count\":{},\"parallel_mode\":\"session-isolated\",\"compact\":{},\"lanes\":[{}]}}",
         if error_count == 0 { "true" } else { "false" },
         lanes.len(),
         error_count,
+        if compact { "true" } else { "false" },
         lanes.join(",")
     ))
 }
@@ -1332,11 +1404,11 @@ pub fn build_default_resume_prompt(
         이전 단계: {}\n\
         다음 할 일: {}\n\
         확인 대상 URL: {}\n{}\n\
-        1. 먼저 `moasis_release_resume(job_id_or_app=\"{}\")`를 호출해 최신 체크포인트와 증거를 불러오세요.\n\
-        2. 위 확인 대상 URL(옵트인 링크, Play Console / App Store Connect / Steamworks / 크몽 답장 등)과 확인 항목의 통과/활성화/답장 여부를 확인하세요.\n\
+        1. 먼저 `moasis_release_resume(job_id_or_app=\"{}\", compact=true)`를 호출해 최신 체크포인트 요약만 가볍게 불러오세요.\n\
+        2. 위 확인 대상 URL(옵트인 링크, Play Console / App Store Connect / Steamworks / 크몽 답장 등)과 확인 항목의 통과/활성화/답장 여부를 확인하세요 (브라우저는 스크린샷 대신 `threef_aria`/`pw_aria`만 사용).\n\
         3. 결과에 따라 분기하세요:\n\
            - 최종 완료됨: `moasis_release_checkpoint(status=\"released\")`로 완료 처리하세요.\n\
-           - 진전이 있었고 후속 작업/대기가 남음(예: 다음 트랙 제출, 부분 항목 완료, 새 답장 수신): `moasis_release_checkpoint`로 새 단계/증거를 기록한 뒤, 남은 `follow_up_items`와 함께 `moasis_release_schedule_resume`로 다음 재확인 예약을 거세요.\n\
+           - 진전이 있었고 후속 작업/대기가 남음(예: 다음 트랙 제출, 부분 항목 완료, 새 답장 수신): `moasis_release_checkpoint`로 새 단계/증거를 기록한 뒤, 남은 `follow_up_items`와 함께 `moasis_release_schedule_resume`로 다음 재확인 예약을 걸거나 즉시 이어갈 단계라면 `moasis_session_handoff`로 가볍게 다음 채팅으로 넘기세요.\n\
            - 진전이 전혀 없음: 아직 정상 대기 범위라면 증거를 남기고 백오프 재예약하세요(연속 {}회 무진전 시 무의미한 루프 방지를 위해 자동 중단됩니다). 막혀 있으면 `status=\"waiting_user\"` 또는 `\"blocked\"`로 보고하세요.",
         job.job_id,
         job.app,
@@ -1788,11 +1860,18 @@ pub(crate) fn create_antigravity_conversation(
     tags: &[String],
     prompt: &str,
 ) -> Result<String, String> {
+    let project_field = std::env::var("ANTIGRAVITY_PROJECT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|pid| format!(",\"projectId\":{}", json_escape(&pid)))
+        .unwrap_or_default();
     let body = format!(
-        "{{\"title\":{},\"model\":{},\"tags\":{},\"prompt\":[{{\"text\":{}}}]}}",
+        "{{\"title\":{},\"model\":{},\"tags\":{}{},\"prompt\":[{{\"text\":{}}}]}}",
         json_escape(title),
         json_escape(model),
         string_array_to_json(tags),
+        project_field,
         json_escape(prompt)
     );
     let url = format!("http://{ls_address}/product.v1.ConversationService/CreateConversation");
@@ -1907,6 +1986,303 @@ pub fn mark_job_resumed_after_login(
     job.revision = job.revision.saturating_add(1);
     save_job(rdir, &job)?;
     Ok(job)
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CompactHandoffInput {
+    pub job_id: Option<String>,
+    pub title: Option<String>,
+    pub goal: Option<String>,
+    pub completed: Option<String>,
+    pub next_slice: Option<String>,
+    pub check_urls: Vec<String>,
+    pub files: Vec<String>,
+    pub notes: Option<String>,
+    pub model: Option<String>,
+    pub tags: Vec<String>,
+    pub spawn: bool,
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionHandoffResult {
+    pub ok: bool,
+    pub spawned: bool,
+    pub conversation_id: String,
+    pub title: String,
+    pub model: String,
+    pub job_id: String,
+    pub tags: Vec<String>,
+    pub prompt_chars: usize,
+    pub estimated_tokens: usize,
+    pub compact_prompt: String,
+    pub fallback_reason: String,
+}
+
+pub fn resolve_handoff_model(explicit: Option<&str>) -> String {
+    if let Some(m) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return m.to_string();
+    }
+    for key in ["MOASIS_HANDOFF_MODEL", "ANTIGRAVITY_MODEL"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    "flash".to_string()
+}
+
+fn push_unique(vec: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !vec.iter().any(|x| x == trimmed) {
+        vec.push(trimmed.to_string());
+    }
+}
+
+/// Build a bounded, token-minimal handoff prompt for starting a fresh AI chat on the next slice.
+pub fn build_compact_handoff_prompt(
+    job: Option<&ReleaseJob>,
+    input: &CompactHandoffInput,
+) -> (String, String) {
+    let next_slice_raw = input
+        .next_slice
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            job.map(|j| j.next_action.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "Continue next release/work slice".to_string());
+
+    let title = input
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_utf8(s, 96))
+        .unwrap_or_else(|| match job {
+            Some(j) => format!(
+                "[M-Oasis Slice] {} ({}) · {}",
+                j.app,
+                j.platform,
+                truncate_utf8(&next_slice_raw, 42)
+            ),
+            None => match input.goal.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(g) => format!("[M-Oasis Slice] {}", truncate_utf8(g, 56)),
+                None => format!("[M-Oasis Slice] {}", truncate_utf8(&next_slice_raw, 56)),
+            },
+        });
+
+    let mut lines = Vec::new();
+    lines.push(format!("[M-Oasis Compact Handoff] {title}"));
+
+    if let Some(j) = job {
+        let ver = if j.version.trim().is_empty() {
+            "-"
+        } else {
+            j.version.trim()
+        };
+        lines.push(format!(
+            "Job: {} | app={} | platform={} | ver={} | rev={} | status={} | step={}",
+            j.job_id, j.app, j.platform, ver, j.revision, j.status, j.current_step
+        ));
+        if !j.completed_steps.is_empty() {
+            let start = j.completed_steps.len().saturating_sub(3);
+            lines.push(format!(
+                "DoneSteps({}): {}",
+                j.completed_steps.len(),
+                j.completed_steps[start..].join(" -> ")
+            ));
+        }
+        if !j.evidence.is_empty() {
+            let start = j.evidence.len().saturating_sub(2);
+            let ev: Vec<String> = j.evidence[start..]
+                .iter()
+                .map(|s| truncate_utf8(s, 140))
+                .collect();
+            lines.push(format!("RecentEvidence: {}", ev.join(" | ")));
+        }
+        if !j.blocker.trim().is_empty() {
+            lines.push(format!("Blocker: {}", truncate_utf8(&j.blocker, 220)));
+        }
+    }
+
+    if let Some(goal) = input.goal.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Goal: {}", truncate_utf8(goal, 260)));
+    }
+    if let Some(completed) = input
+        .completed
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Completed: {}", truncate_utf8(completed, 360)));
+    }
+    lines.push(format!("NextSlice: {}", truncate_utf8(&next_slice_raw, 360)));
+
+    let mut urls = Vec::new();
+    if let Some(j) = job {
+        push_unique(&mut urls, &j.browser_url);
+    }
+    for u in &input.check_urls {
+        push_unique(&mut urls, u);
+    }
+    if !urls.is_empty() {
+        let bounded: Vec<String> = urls.into_iter().take(4).collect();
+        lines.push(format!("URLs: {}", bounded.join(", ")));
+    }
+
+    let mut files = Vec::new();
+    for f in &input.files {
+        push_unique(&mut files, f);
+    }
+    if !files.is_empty() {
+        let bounded: Vec<String> = files.into_iter().take(8).collect();
+        lines.push(format!("Files: {}", bounded.join(", ")));
+    }
+
+    if let Some(notes) = input.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Notes: {}", truncate_utf8(notes, 320)));
+    }
+
+    lines.push(String::new());
+    lines.push("Session Token-Guard Protocol:".to_string());
+    if let Some(j) = job {
+        lines.push(format!(
+            "1) Call `moasis_release_resume(job_id_or_app=\"{}\", compact=true)` first instead of re-reading logs.",
+            j.job_id
+        ));
+    } else {
+        lines.push("1) Start directly on NextSlice without re-reading unrelated history.".to_string());
+    }
+    lines.push("2) Browser: use `threef_aria` / `pw_aria` (never screenshots). Code: use `rg` + targeted line reads.".to_string());
+    lines.push("3) Cap this chat at <=15 tool calls; on completion or phase change, checkpoint and hand off via `moasis_session_handoff` (or `handoff_new_chat=true`).".to_string());
+
+    let prompt = truncate_utf8(&lines.join("\n"), 2400);
+    (title, prompt)
+}
+
+pub fn session_handoff_to_json(res: &SessionHandoffResult) -> String {
+    format!(
+        "{{\"ok\":{},\"spawned\":{},\"conversation_id\":{},\"title\":{},\"model\":{},\"job_id\":{},\"tags\":{},\"prompt_chars\":{},\"estimated_tokens\":{},\"compact_prompt\":{},\"fallback_reason\":{}}}",
+        if res.ok { "true" } else { "false" },
+        if res.spawned { "true" } else { "false" },
+        json_escape(&res.conversation_id),
+        json_escape(&res.title),
+        json_escape(&res.model),
+        json_escape(&res.job_id),
+        string_array_to_json(&res.tags),
+        res.prompt_chars,
+        res.estimated_tokens,
+        json_escape(&res.compact_prompt),
+        json_escape(&res.fallback_reason)
+    )
+}
+
+fn append_handoff_log(rdir: &Path, res: &SessionHandoffResult) {
+    let root = rdir.parent().unwrap_or(rdir);
+    if fs::create_dir_all(root).is_err() {
+        return;
+    }
+    crate::restrict_dir_permissions(root);
+    let log_path = root.join("session-handoffs.jsonl");
+    let entry = format!(
+        "{{\"ts\":{},\"job_id\":{},\"title\":{},\"model\":{},\"spawned\":{},\"conversation_id\":{},\"prompt_chars\":{},\"estimated_tokens\":{},\"fallback_reason\":{}}}\n",
+        now_unix_secs(),
+        json_escape(&res.job_id),
+        json_escape(&res.title),
+        json_escape(&res.model),
+        if res.spawned { "true" } else { "false" },
+        json_escape(&res.conversation_id),
+        res.prompt_chars,
+        res.estimated_tokens,
+        json_escape(&res.fallback_reason)
+    );
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = file.write_all(entry.as_bytes());
+        let _ = crate::restrict_file_permissions(&log_path);
+    }
+}
+
+/// Immediately package a compact slice handoff and (when available) spawn a fresh Antigravity conversation.
+/// Falls back gracefully to returning the ready-to-paste `compact_prompt` when `spawn=false` or offline/Codex.
+pub fn handoff_session_chat(
+    rdir: &Path,
+    input: CompactHandoffInput,
+) -> Result<SessionHandoffResult, String> {
+    let job = match input.job_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(jid) => Some(
+            load_job(rdir, jid)?
+                .ok_or_else(|| format!("Release job '{}' not found", jid))?,
+        ),
+        None => None,
+    };
+
+    let (title, compact_prompt) = build_compact_handoff_prompt(job.as_ref(), &input);
+    let prompt_chars = compact_prompt.chars().count();
+    let estimated_tokens = prompt_chars.div_ceil(4).max(1);
+    let model = resolve_handoff_model(input.model.as_deref());
+
+    let mut tags = Vec::new();
+    push_unique(&mut tags, "moasis-slice");
+    if let Some(ref j) = job {
+        push_unique(&mut tags, &j.app);
+        push_unique(&mut tags, &j.platform);
+    }
+    for t in &input.tags {
+        push_unique(&mut tags, t);
+    }
+
+    let (spawned, conversation_id, fallback_reason) = if !input.spawn {
+        (false, String::new(), "dry_run (spawn=false)".to_string())
+    } else if std::env::var("MOASIS_DISABLE_AUTO_RESUME_CHAT")
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        (false, String::new(), "disabled_by_env".to_string())
+    } else if cfg!(test)
+        && std::env::var("ANTIGRAVITY_LS_ADDRESS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_none()
+    {
+        (false, String::new(), "skipped_in_test".to_string())
+    } else {
+        match discover_antigravity_ls().and_then(|(addr, token)| {
+            create_antigravity_conversation(&addr, &token, &title, &model, &tags, &compact_prompt)
+        }) {
+            Ok(conv_id) => {
+                if input.notify {
+                    send_macos_notification(
+                        &title,
+                        &format!("새 채팅({conv_id})으로 가벼운 슬라이스 핸드오프를 시작했습니다."),
+                    );
+                }
+                (true, conv_id, String::new())
+            }
+            Err(err) => (false, String::new(), err),
+        }
+    };
+
+    let result = SessionHandoffResult {
+        ok: true,
+        spawned,
+        conversation_id,
+        title,
+        model,
+        job_id: job.map(|j| j.job_id).unwrap_or_default(),
+        tags,
+        prompt_chars,
+        estimated_tokens,
+        compact_prompt,
+        fallback_reason,
+    };
+    append_handoff_log(rdir, &result);
+    Ok(result)
 }
 
 pub fn trigger_antigravity_resume_chat(
@@ -2283,6 +2659,147 @@ mod tests {
         assert_eq!(s4.no_progress_streak, 0);
         assert!(s4.progress_detected);
         assert_eq!(s4.follow_up_items, vec!["100% 롤아웃 전환".to_string()]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compact_job_json_bounds_history_and_preserves_essential_fields() {
+        let mut evidence = Vec::new();
+        for i in 1..=10 {
+            evidence.push(format!("step-{i}: {}", "x".repeat(260)));
+        }
+        let job = ReleaseJob {
+            job_id: "detox-ios".to_string(),
+            app: "detox".to_string(),
+            platform: "ios".to_string(),
+            version: "1.4.0+50".to_string(),
+            status: "in_progress".to_string(),
+            current_step: "asc-submit".to_string(),
+            completed_steps: vec![
+                "s1".into(),
+                "s2".into(),
+                "s3".into(),
+                "s4".into(),
+                "s5".into(),
+                "s6".into(),
+            ],
+            next_action: "Submit build 50 for App Store review".to_string(),
+            blocker: String::new(),
+            owner: "agent".to_string(),
+            evidence,
+            browser_url: "https://appstoreconnect.apple.com".to_string(),
+            created_at: 100,
+            updated_at: 200,
+            revision: 7,
+            resume_at: 0,
+            resume_reason: String::new(),
+        };
+        let compact = job_to_compact_json(&job);
+        assert!(compact.contains("\"compact\":true"));
+        assert!(compact.contains("\"completed_steps_count\":6"));
+        assert!(compact.contains("\"evidence_count\":10"));
+        assert!(!compact.contains("\"s1\""));
+        assert!(compact.contains("\"s6\""));
+        assert!(!compact.contains("step-1:"));
+        assert!(compact.contains("step-10:"));
+        assert!(compact.len() < job_to_json(&job).len());
+    }
+
+    #[test]
+    fn session_handoff_builds_compact_prompt_and_spawns_via_antigravity_ls() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let _guard = crate::test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "moasis_handoff_chat_test_{}_{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let rdir = root.join("release-jobs");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&rdir).unwrap();
+
+        let (job, _) = resume_job(&rdir, "detox", Some("tester"), Some("ios")).unwrap();
+        let job = checkpoint_job(
+            &rdir,
+            CheckpointInput {
+                job_id: job.job_id,
+                step: Some("metadata-saved".to_string()),
+                status: Some("in_progress".to_string()),
+                next_action: Some("Verify build 55 and submit review".to_string()),
+                evidence: Some("Screenshots uploaded".to_string()),
+                version: Some("1.5.0+55".to_string()),
+                browser_url: Some("https://appstoreconnect.apple.com/apps/1".to_string()),
+                expected_revision: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 1. Dry-run returns compact prompt without touching LS
+        let dry = handoff_session_chat(
+            &rdir,
+            CompactHandoffInput {
+                job_id: Some(job.job_id.clone()),
+                files: vec!["pubspec.yaml".to_string()],
+                notes: Some("Keep this slice focused on ASC submission".to_string()),
+                spawn: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!dry.spawned);
+        assert_eq!(dry.fallback_reason, "dry_run (spawn=false)");
+        assert!(dry.compact_prompt.contains("moasis_release_resume(job_id_or_app=\"detox-ios\", compact=true)"));
+        assert!(dry.compact_prompt.contains("threef_aria"));
+        assert!(dry.prompt_chars <= 2400);
+
+        // 2. Live spawn against mock Antigravity LS + projectId
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock LS");
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req.contains("/product.v1.ConversationService/CreateConversation"));
+            assert!(req.contains("\"projectId\":\"proj-test-99\""));
+            assert!(req.contains("moasis-slice"));
+            assert!(req.contains("detox-ios"));
+            let payload = r#"{"id":"conv-slice-777"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        std::env::set_var("ANTIGRAVITY_LS_ADDRESS", format!("127.0.0.1:{port}"));
+        std::env::set_var("ANTIGRAVITY_CSRF_TOKEN", "csrf-slice-token");
+        std::env::set_var("ANTIGRAVITY_PROJECT_ID", "proj-test-99");
+        std::env::remove_var("MOASIS_DISABLE_AUTO_RESUME_CHAT");
+
+        let spawned = handoff_session_chat(
+            &rdir,
+            CompactHandoffInput {
+                job_id: Some(job.job_id.clone()),
+                spawn: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        std::env::remove_var("ANTIGRAVITY_LS_ADDRESS");
+        std::env::remove_var("ANTIGRAVITY_CSRF_TOKEN");
+        std::env::remove_var("ANTIGRAVITY_PROJECT_ID");
+        handle.join().unwrap();
+
+        assert!(spawned.spawned);
+        assert_eq!(spawned.conversation_id, "conv-slice-777");
+        assert!(root.join("session-handoffs.jsonl").is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

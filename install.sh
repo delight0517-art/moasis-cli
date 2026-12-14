@@ -9,6 +9,7 @@ FROM_SOURCE=0
 AUTO_UPDATE_MODE="ask"
 SKIP_MCP=0
 SKIP_PATH=0
+SKIP_POLICIES=0
 ASSUME_YES=0
 CLIENTS="auto"
 
@@ -28,6 +29,7 @@ Options:
   --clients <list>     Comma-separated MCP clients: auto,antigravity,codex,claude
   --skip-mcp           Do not modify MCP client config files
   --skip-path          Do not modify shell rc files for PATH
+  --skip-policies      Do not install built-in AI light-session/slice-chain policies
   -y, --yes            Non-interactive mode (accept defaults)
   -h, --help           Show this help message
 EOF
@@ -65,6 +67,10 @@ while [ $# -gt 0 ]; do
       ;;
     --skip-path)
       SKIP_PATH=1
+      shift
+      ;;
+    --skip-policies)
+      SKIP_POLICIES=1
       shift
       ;;
     -y|--yes)
@@ -425,12 +431,21 @@ if [ "$(uname -s)" = "Darwin" ]; then
   fi
 fi
 
+if [ "$SKIP_POLICIES" -eq 0 ] && { [ -d "$HOME/.gemini" ] || [ -d "$HOME/.codex" ]; }; then
+  info "Applying M-Oasis AI light-session & slice-chain policies..."
+  if "$TARGET_BIN" policies install >/dev/null 2>&1; then
+    ok "Applied built-in AI policies (auto-slice-chain, moasis-light-session)"
+  else
+    warn "Policy install skipped (run 'moasis policies install' manually if needed)"
+  fi
+fi
+
 info "Running verification checks..."
 VER_OUT="$("$TARGET_BIN" --version)"
 ok "CLI check: $VER_OUT"
 
 MCP_OUT="$(printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | "$TARGET_BIN" mcp)"
-if echo "$MCP_OUT" | grep -q '"serverInfo"' && echo "$MCP_OUT" | grep -q 'moasis_release_resume'; then
+if echo "$MCP_OUT" | grep -q '"serverInfo"' && echo "$MCP_OUT" | grep -q 'moasis_release_resume' && echo "$MCP_OUT" | grep -q 'moasis_session_handoff'; then
   ok "MCP stdio handshake & tools/list verified"
 else
   fail "MCP smoke verification failed: $MCP_OUT"

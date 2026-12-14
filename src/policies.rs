@@ -35,6 +35,41 @@ When executing an approved multi-step plan or roadmap where remaining steps are 
         agents_md_block: r#"## Auto Slice Chain
 When executing an approved multi-step plan or roadmap where remaining steps are already confirmed, do not stop after a single slice to ask for confirmation. Complete and verify the current slice, then automatically spawn the next slice in a fresh conversation via `ConversationService/CreateConversation` until all approved slices are complete or a hard blocker is hit."#,
     },
+    AgentPolicy {
+        id: "moasis-light-session",
+        name: "M-Oasis Light Session & Token Guard (세션 경량화·새 채팅 분할)",
+        description: "M-Oasis MCP 릴리스/브라우저 작업 시 컨텍스트 비대화를 막기 위해 compact=true 재개, ARIA 전용 조회, ~15툴콜 슬라이스 상한, 단계 전환 시 moasis_session_handoff / handoff_new_chat=true 새 채팅 전환을 적용합니다.",
+        default_enabled: true,
+        skill_markdown: r#"---
+name: moasis-light-session
+description: Prevent context bloat and save tokens when using M-Oasis MCP (moasis-cli) by resuming compactly, inspecting browsers via ARIA only, capping each chat to one slice (~15 tool calls), and handing off to a fresh chat on phase changes.
+---
+
+# M-Oasis Light Session & Token Guard
+
+Follow these rules whenever working with M-Oasis MCP (`moasis_*`, `threef_*`, `pw_*`):
+
+1. **Compact Resume Only**:
+   - Start or resume jobs with `moasis_release_resume(job_id_or_app="<id>", compact=true)` so historical evidence arrays do not flood context.
+2. **Zero-Screenshot Browser Control**:
+   - Use `threef_aria` / `pw_aria` (~150-300 tokens) first. Only call `threef_read` / `pw_read` when full text is needed. Never capture or read PNG screenshots unless strictly required for visual QA.
+3. **One Slice Per Chat (~15 Tool Calls Cap)**:
+   - Split multi-step releases into distinct phases (e.g., `preflight/build` -> `upload` -> `metadata/assets` -> `submit/review` -> `post-submit check`).
+   - When a phase completes or tool calls approach ~15, save progress via `moasis_release_checkpoint(..., handoff_new_chat=true)` or call `moasis_session_handoff(job_id="...", next_slice="...")` to spawn a fresh chat with a bounded compact handoff prompt (`<= 2400` chars).
+   - In non-Antigravity clients (Codex/Claude), pass `spawn=false` (or let offline fallback return `compact_prompt`) and start a fresh session with that prompt.
+4. **Parallel Multi-Platform Split**:
+   - When releasing 2+ platforms (`ios,android,...`), call `moasis_release_parallel_plan(targets="...", compact=true, spawn_chats=true)` so each lane runs in an isolated lightweight chat and browser `session`.
+5. **Non-Blocking Waits**:
+   - For store reviews or seller replies, call `moasis_release_checkpoint(status="submitted", ...)` or `moasis_release_schedule_resume(...)` and end the current chat cleanly.
+   - For human login/2FA, call `threef_handoff` / `threef_wait_handoff` instead of polling.
+"#,
+        agents_md_block: r#"## M-Oasis Light Session & Token Guard
+When using M-Oasis MCP (`moasis_*`, `threef_*`, `pw_*`), keep sessions lightweight to prevent context bloat:
+1. Resume jobs with `moasis_release_resume(job_id_or_app="...", compact=true)`.
+2. Inspect browsers via `threef_aria` / `pw_aria` (avoid screenshots).
+3. Cap each chat at one release phase (~15 tool calls), then save state and split to a fresh chat via `moasis_release_checkpoint(..., handoff_new_chat=true)` or `moasis_session_handoff`.
+4. For multi-platform releases, use `moasis_release_parallel_plan(..., compact=true, spawn_chats=true)`."#,
+    },
 ];
 
 fn home_dir() -> PathBuf {
@@ -334,3 +369,20 @@ load();
 </body>
 </html>
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_policies_include_auto_slice_and_light_session() {
+        let ids: Vec<&str> = BUILTIN_POLICIES.iter().map(|p| p.id).collect();
+        assert!(ids.contains(&"auto-slice-chain"));
+        assert!(ids.contains(&"moasis-light-session"));
+        for p in BUILTIN_POLICIES {
+            assert!(p.default_enabled);
+            assert!(p.skill_markdown.contains("name:"));
+            assert!(!p.agents_md_block.trim().is_empty());
+        }
+    }
+}
